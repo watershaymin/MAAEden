@@ -265,11 +265,13 @@ class MonthlyNavigator(Navigator):
         transitions = 0
         pending = None
         pending_until = 0
-        tab_retries = 0
+        retries = 0
         destinations = {"MonthlyOpenMenu": "MonthlyOpenRecords",
                         "MonthlyOpenRecords": "MonthlyOpenMedals",
                         "MonthlyOpenMedals": "MonthlySelectTrials",
                         "MonthlySelectTrials": "MonthlyTrialsReady"}
+        retry_nodes = {"MonthlySelectTrials": "MonthlyOpenMedals",
+                       "MonthlyTrialsReady": "MonthlySelectTrials"}
         until = min(self.deadline, time.monotonic() + 180)
         while time.monotonic() < until and transitions < 30:
             frame = self.frame()
@@ -285,22 +287,27 @@ class MonthlyNavigator(Navigator):
                 elif time.monotonic() < pending_until:
                     time.sleep(0.15)
                     continue
-                elif pending == "MonthlyTrialsReady" and tab_retries < 2 and self.reco("MonthlySelectTrials", frame):
-                    # 勋章列表入场动画中标签已经可见，但第一次点击可能被游戏忽略。
-                    # 标签选择可重复；仅在仍确认勋章页时重试，不重复切换主菜单。
-                    self.action("MonthlySelectTrials")
-                    tab_retries += 1
+                else:
+                    # 页面入场动画可能忽略第一次点击。仅在仍确认原页面时重试。
+                    retry_node = retry_nodes.get(pending)
+                    if not retry_node or retries >= 2 or not self.reco(retry_node, frame):
+                        raise RuntimeError(f"菜单跳转未完成：{pending}")
+                    self.action(retry_node)
+                    retries += 1
                     pending_until = min(until, time.monotonic() + 10)
                     continue
-                else:
-                    raise RuntimeError(f"菜单跳转未完成：{pending}")
             for node in ("MonthlyOpenRecords", "MonthlyOpenMenu", "MonthlyOpenMedals", "MonthlySelectTrials",
                          "MonthlyCloseWorldMap", "MonthlyCloseLocalMap"):
-                if self.reco(node, frame):
-                    self.action(node)
+                match = self.reco(node, frame)
+                if match:
+                    if node == "MonthlyOpenRecords":
+                        self.click_match(node, match)
+                    else:
+                        self.action(node)
                     transitions += 1
                     pending = destinations.get(node)
                     pending_until = min(until, time.monotonic() + 10)
+                    retries = 0
                     break
             else:
                 if self.reco("MonthlyRewards", frame) or self.reco("MonthlyAttack", frame):
@@ -380,6 +387,9 @@ class MonthlyNavigator(Navigator):
         raise RuntimeError("猫人世界地图中未找到晓之塔")
 
     def enter_nest(self):
+        if self.reco("MonthlyNestArrived", self.world()):
+            self.reset_navigation()
+            return
         self.teleport()
         frame = self.wait("MonthlyTowerPortal")
         self.click_match("MonthlyTowerPortal", self.reco("MonthlyTowerPortal", frame))

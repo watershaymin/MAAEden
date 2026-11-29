@@ -83,21 +83,24 @@
         "pre_delay": 0
     },
     "MonthlyOpenRecords": {
-        "recognition": "TemplateMatch",
-        "template": "MonthlyTrial/RecordsButton.png",
-        "roi": [
-            625,
-            550,
-            122,
-            120
+        "desc": "在展开菜单内识别记录文字，适配按钮位置变化和未读角标。",
+        "recognition": "And",
+        "all_of": [
+            {
+                "recognition": "OCR",
+                "roi": [30, 610, 105, 58],
+                "expected": ["^队伍$"],
+                "threshold": 0.8
+            },
+            {
+                "recognition": "OCR",
+                "roi": [580, 610, 165, 58],
+                "expected": ["^记录$"],
+                "threshold": 0.8
+            }
         ],
-        "method": 10001,
-        "threshold": 0.9,
+        "box_index": 1,
         "action": "Click",
-        "target": [
-            684,
-            618
-        ],
         "post_delay": 0,
         "next": [
             "MonthlyOpenMedals"

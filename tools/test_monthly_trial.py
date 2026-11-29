@@ -104,20 +104,23 @@ class MonthlyTrialTests(unittest.TestCase):
             ctor.return_value.farm.assert_not_called()
 
     def test_menu_animation_does_not_click_menu_twice(self):
-        nav = MonthlyNavigator(SimpleNamespace(tasker=SimpleNamespace(stopping=False)))
+        run_action = Mock(return_value=SimpleNamespace(success=True))
+        nav = MonthlyNavigator(SimpleNamespace(tasker=SimpleNamespace(stopping=False), run_action=run_action))
         nav.frame = Mock(side_effect=[{"MonthlyOpenMenu"}, {"MonthlyOpenMenu"},
                                      {"MonthlyOpenRecords"}, {"MonthlyOpenMedals"},
                                      {"MonthlySelectTrials"}, {"MonthlyTrialsReady"},
                                      set(), {"MonthlyTrialsReady"}, set()])
-        nav.reco = lambda node, frame: node in frame
+        records = SimpleNamespace(box=SimpleNamespace(x=610, y=620, w=60, h=24))
+        nav.reco = lambda node, frame: (records if node == "MonthlyOpenRecords" else True) if node in frame else None
         nav.action = Mock()
         nav.wait = Mock()
         nav.rows = lambda node, frame: ([row("2026/09/30 23:59")] if node == "MonthlyReadPeriod"
                                       else [row("星天·战士的考验"), row("获得200场战斗的胜利 (68/200)", 402)])
         with patch("monthly_trial.time.sleep"):
             self.assertEqual(nav.read_progress(), (68, "2026/09/30"))
+        run_action.assert_called_once_with("MonthlyOpenRecords", box=(640, 632, 1, 1))
         self.assertEqual([call.args[0] for call in nav.action.call_args_list],
-                         ["MonthlyOpenMenu", "MonthlyOpenRecords", "MonthlyOpenMedals", "MonthlySelectTrials"])
+                         ["MonthlyOpenMenu", "MonthlyOpenMedals", "MonthlySelectTrials"])
 
     def test_navigation_wins_reduce_next_batch(self):
         with patch("monthly_trial.MonthlyNavigator") as ctor:
@@ -128,19 +131,35 @@ class MonthlyTrialTests(unittest.TestCase):
             self.assertTrue(MonthlyStarTrial().run(None, SimpleNamespace(custom_action_param='{}')))
             nav.farm.assert_called_once_with(7)
 
-    def test_ignored_trial_tab_click_has_bounded_retry(self):
-        nav = MonthlyNavigator(SimpleNamespace(tasker=SimpleNamespace(stopping=False)))
-        clock = [100]
-        def frame():
-            clock[0] += 11
-            return {"MonthlySelectTrials"}
-        nav.frame = frame
-        nav.reco = lambda node, image: node in image
-        nav.action = Mock()
-        with patch("monthly_trial.time.monotonic", side_effect=lambda: clock[0]):
-            with self.assertRaisesRegex(RuntimeError, "菜单跳转未完成"):
-                nav.read_progress()
-        self.assertEqual([call.args[0] for call in nav.action.call_args_list], ["MonthlySelectTrials"] * 3)
+    def test_ignored_medals_and_trial_clicks_have_bounded_retries(self):
+        for source, destination in (("MonthlyOpenMedals", "MonthlySelectTrials"),
+                                    ("MonthlySelectTrials", "MonthlyTrialsReady")):
+            with self.subTest(source=source):
+                nav = MonthlyNavigator(SimpleNamespace(tasker=SimpleNamespace(stopping=False)))
+                clock = [100]
+
+                def frame():
+                    clock[0] += 11
+                    return {source}
+
+                nav.frame = frame
+                nav.reco = lambda node, image: node in image
+                nav.action = Mock()
+                with patch("monthly_trial.time.monotonic", side_effect=lambda: clock[0]):
+                    with self.assertRaisesRegex(RuntimeError, f"菜单跳转未完成：{destination}"):
+                        nav.read_progress()
+                self.assertEqual([call.args[0] for call in nav.action.call_args_list], [source] * 3)
+
+    def test_existing_nest_entrance_skips_teleport(self):
+        nav = MonthlyNavigator(SimpleNamespace())
+        nav.world = Mock(return_value=object())
+        nav.reco = Mock(return_value=True)
+        nav.teleport = Mock()
+        nav.navigation_session = object()
+        nav.enter_nest()
+        nav.reco.assert_called_once_with("MonthlyNestArrived", nav.world.return_value)
+        nav.teleport.assert_not_called()
+        self.assertIsNone(nav.navigation_session)
 
     def test_wins_before_initial_snapshot_are_not_counted_twice(self):
         with patch("monthly_trial.MonthlyNavigator") as ctor:
