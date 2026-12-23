@@ -1,6 +1,7 @@
 """离线验证猫咪日记的地点消歧、刷新循环、真实完成态和停止保护。"""
 
 import json
+import re
 import sys
 import time
 import unittest
@@ -151,6 +152,28 @@ class CatDiaryTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             runner.chase_hot_spring()
         runner.action.assert_not_called()
+
+    def test_beast_castle_throne_moves_once_after_verifying_landing(self):
+        runner = self.runner()
+        entry = next(entry for entry in runner.catalog if entry["id"] == "cat_23")
+        runner.world = Mock()
+        runner.reco = Mock(return_value=False)
+        runner.action = Mock()
+        runner.wait = Mock()
+        runner.interact = Mock(side_effect=[False, False, True])
+        with self.assertRaisesRegex(RuntimeError, "落点不符"):
+            runner.chase(entry)
+        runner.action.assert_not_called()
+        runner.interact.assert_not_called()
+
+        runner.reco.return_value = True
+        with patch("cat_diary.time.sleep"):
+            runner.chase(entry)
+        runner.action.assert_called_once_with("CatDiarySwipe", {"CatDiarySwipe": {
+            "begin": [200, 450], "end": [200, 270], "duration": 600, "post_delay": 1200,
+        }})
+        runner.wait.assert_called_once_with("CatDiaryThroneApproach", seconds=8)
+        self.assertEqual(runner.interact.call_count, 3)
 
     def igoma_runner(self, names, landmarks=(), landing=('蛇首伊格玛', (1044,444))):
         runner = self.runner()
@@ -974,6 +997,42 @@ class CatDiaryTests(unittest.TestCase):
                             runner.teleport(entry)
                     runner.wait_confirm.assert_not_called()
                     runner.click.assert_called_once_with(outer)
+
+    def test_beast_castle_diary_selects_throne_from_submenu(self):
+        runner = self.runner()
+        entry = next(entry for entry in runner.catalog if entry["id"] == "cat_23")
+        outer, front_gate, throne = [
+            SimpleNamespace(best_result=SimpleNamespace(text=name))
+            for name in ("魔兽城", "魔兽城", "魔兽城宝座")
+        ]
+        yes = object()
+        runner.world = Mock()
+        runner.wait = Mock()
+        runner.action = Mock()
+        runner.select_region = Mock()
+        runner.frame = Mock(side_effect=["world", "submenu", "confirmation"])
+        runner.text = Mock(side_effect=["", "即将移动到魔兽城宝座。"])
+        runner.click = Mock()
+
+        def recognize(node, frame, override=None):
+            if node == "CatDiaryDestination":
+                pattern = override[node]["expected"][0]
+                return outer if re.fullmatch(pattern, "魔兽城") else None
+            if node == "CatDiarySubDestination":
+                pattern = override[node]["expected"][0]
+                return next(
+                    (label for label in (front_gate, throne)
+                     if re.fullmatch(pattern, label.best_result.text)),
+                    None,
+                )
+            if node == "CatDiaryConfirmYes":
+                return yes if frame == "confirmation" else None
+            return node in ("CatDiaryEraSelected", "CatDiaryWorldMap", "CatDiarySubmenu", "CatDiaryConfirmQuestion")
+
+        runner.reco = Mock(side_effect=recognize)
+        runner.teleport(entry)
+        self.assertEqual([call.args[0] for call in runner.click.call_args_list], [outer, throne, yes])
+        self.assertEqual(entry["world_names"], ["魔兽城宝座"])
 
     def test_empty_world_map_requires_ready_controls_and_bounded_scan(self):
         for domain, era in [(True, True), (False, True), (True, False)]:

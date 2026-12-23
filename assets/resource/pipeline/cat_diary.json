@@ -766,6 +766,22 @@
             255
         ]
     },
+    "CatDiaryThroneLanding": {
+        "desc": "魔兽城宝座厅中央通道的传送落点。",
+        "recognition": "TemplateMatch",
+        "template": "CatDiary/ThroneLanding.png",
+        "roi": [565, 132, 150, 177],
+        "method": 5,
+        "threshold": 0.92
+    },
+    "CatDiaryThroneApproach": {
+        "desc": "向宝座前进一步后的近景，用于确认位移。",
+        "recognition": "TemplateMatch",
+        "template": "CatDiary/ThroneApproach.png",
+        "roi": [542, 49, 197, 190],
+        "method": 5,
+        "threshold": 0.92
+    },
     "CatDiaryHotSpringEntrance": {
         "desc": "温泉无小地图场景标志；仅用于已确认传送后的向左寻猫。",
         "recognition": "TemplateMatch",

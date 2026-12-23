@@ -321,13 +321,14 @@
             "era": "现代",
             "region": "本土大陆",
             "location": "魔兽城王座",
-            "teleport": "魔兽城",
+            "teleport": "魔兽城宝座",
+            "world_entry": "魔兽城",
+            "chase_mode": "beast_castle_throne",
             "clues": [
                 "好美的彩色玻璃"
             ],
             "world_names": [
-                "魔兽城",
-                "魔兽城王座"
+                "魔兽城宝座"
             ]
         },
         {

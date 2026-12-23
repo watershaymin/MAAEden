@@ -1401,6 +1401,24 @@ class CatDiaryRunner(Navigator):
             previous_x = x
         raise RuntimeError("蛇头梅兹基塔已验证路段内未找到猫，保留现场")
 
+    def chase_beast_castle_throne(self):
+        # 宝座厅没有区域图。核对传送落点，沿中央通道向前一步，再等巡游的猫靠近。
+        if not self.reco("CatDiaryThroneLanding", self.world()):
+            raise RuntimeError("魔兽城宝座传送落点不符")
+        if self.interact():
+            return
+        LOG.warning("CatDiary 魔兽城宝座无小地图追踪：up 600ms")
+        self.action("CatDiarySwipe", {"CatDiarySwipe": {
+            "begin": [200, 450], "end": [200, 270], "duration": 600, "post_delay": 1200,
+        }})
+        self.wait("CatDiaryThroneApproach", seconds=8)
+        until = min(self.deadline, time.monotonic() + 30)
+        while time.monotonic() < until:
+            if self.interact():
+                return
+            time.sleep(0.1)
+        raise RuntimeError("魔兽城宝座在已验证位置等待后仍未找到猫")
+
     def chase(self, entry):
         self.tracking_cat = True
         if entry.get("chase_mode") == "snake_head":
@@ -1408,6 +1426,9 @@ class CatDiaryRunner(Navigator):
             return
         if entry.get("chase_mode") == "hot_spring":
             self.chase_hot_spring()
+            return
+        if entry.get("chase_mode") == "beast_castle_throne":
+            self.chase_beast_castle_throne()
             return
         previous = None
         last_step = None
