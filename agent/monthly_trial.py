@@ -11,7 +11,7 @@ import numpy as np
 
 from maa.custom_action import CustomAction
 
-from navigation import Navigator, DIRECTIONS, marker_position, route_step
+from navigation import Navigator, DIRECTIONS, marker_position, route_step, walk_road
 
 
 LOG = logging.getLogger(__name__)
@@ -231,23 +231,22 @@ class MonthlyNavigator(Navigator):
                 step = route_step(position, target, tolerance)
                 if step is None:
                     break
-                position = self.move(*step, map_name, position)
+                if step[0] in ('left', 'right'):
+                    position = self.move(*step, map_name, position, target=target)
+                else:
+                    position = self.move(*step, map_name, position)
             if route_step(position, target, tolerance) is not None:
                 raise RuntimeError(f"路点 {target} 超过 20 步")
             LOG.warning("MonthlyStarTrial 路点 %s / %s", map_name, position)
         position = self.audit_navigation(points[-1][0], max(8, points[-1][1]))
         return position
 
-    def move(self, direction, duration, expected_map, previous):
+    def move(self, direction, duration, expected_map, previous, *, target=None):
         self.world()
         before = self.counter.wins
         dx, dy = DIRECTIONS[direction]
         # 连接路会在滑动结束后自动走入；立即打开地图会把换道动作中断。
-        settle = 1500 if direction in ("up", "down") else 200
-        self.action("MonthlySwipe", {"MonthlySwipe": {
-            "begin": [200, 450], "end": [200 + dx * 180, 450 + dy * 180], "duration": duration,
-            "post_delay": settle,
-        }})
+        walk_road(self, None, target, direction, duration, node='MonthlySwipe')
         self.navigation_movement = direction
         _, position = self.position(expected_map)
         distance = (position[0] - previous[0]) * dx + (position[1] - previous[1]) * dy

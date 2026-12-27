@@ -147,13 +147,17 @@
             "id": "cat_11",
             "era": "古代",
             "region": "本土大陆",
-            "location": "科林达平原",
-            "teleport": "科林达平原",
+            "location": "柯林达平原",
+            "teleport": "柯林达平原",
+            "approach": "star_tower_exit",
+            "map_names": [
+                "柯林达平原"
+            ],
             "clues": [
                 "发光的孢子飘舞在空中"
             ],
             "world_names": [
-                "科林达平原"
+                "柯林达平原"
             ]
         },
         {
@@ -553,6 +557,10 @@
             "region": "本土大陆",
             "location": "废道公路99",
             "teleport": "废道公路99",
+            "approach": "industrial_ruins_exit",
+            "map_names": [
+                "废道公路99"
+            ],
             "clues": [
                 "前方道路崩塌",
                 "要是太过胡闹可能会有危险"
@@ -634,13 +642,14 @@
             "region": "本土大陆",
             "location": "冻时领域-西",
             "teleport": "冻时领域",
+            "approach": "cathedral_south_exit",
+            "road_map": "冻时领域-西",
             "clues": [
                 "远处可见的那个建筑物",
                 "圣堂吗"
             ],
-            "world_names": [
-                "冻时领域",
-                "冻时领域-西"
+            "map_names": [
+                "冻时领域"
             ]
         },
         {
@@ -707,6 +716,10 @@
             "region": "东方",
             "location": "塔尔加纳山道",
             "teleport": "塔尔加纳山道",
+            "approach": "talgana_via_gadaro",
+            "map_names": [
+                "塔尔加纳山道"
+            ],
             "clues": [
                 "山路旁的",
                 "挂着不可思议的装饰"
@@ -835,7 +848,8 @@
             ],
             "world_names": [
                 "伊刹那",
-                "巳之国 伊刹那"
+                "巳之国 伊刹那",
+                "已之国 伊刹那"
             ]
         },
         {

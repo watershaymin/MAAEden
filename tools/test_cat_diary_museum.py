@@ -20,7 +20,8 @@ class MuseumTeleportTests(unittest.TestCase):
 
     def test_outer_entry_is_not_the_final_destination(self):
         runner = self.runner
-        outer = SimpleNamespace(best_result=SimpleNamespace(text='尼尔瓦'))
+        outer = SimpleNamespace(best_result=SimpleNamespace(text='尼尔瓦'),
+                                box=SimpleNamespace(x=600, y=400, w=90, h=24))
         yes = object()
         runner.world = Mock()
         runner.wait = Mock()

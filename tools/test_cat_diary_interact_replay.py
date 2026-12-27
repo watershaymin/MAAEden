@@ -30,11 +30,14 @@ class ReplayMovingButton(CustomAction):
                     runner.frame=Mock(return_value=frame)
                     old=SimpleNamespace(best_result=SimpleNamespace(box=data[f'old_{i}'].tolist()))
                     result=runner.refresh_cat_button(old)
+                    quick=runner.cat_button(frame, quick=True)
                     expected=data[f'expected_{i}'].tolist()
                     if expected:
+                        assert quick and quick.best_result.box==expected, (i,quick,expected)
                         assert result and result.best_result.box==expected, (i,result,expected)
                         assert result.best_result.box[0]-old.best_result.box[0]>=40
                     else:
+                        assert quick is None, '快速检测不能沿用消失的按钮'
                         assert result is None, '已消失的按钮不得复用旧坐标'
                     print('PASS moving button sample',i,flush=True)
             return True

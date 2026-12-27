@@ -35,6 +35,59 @@ class CatDiaryTests(unittest.TestCase):
                              [pan[i + 2] - pan[i] for i in range(2)])
             self.assertTrue(80 <= end[0] <= 1100 and 240 <= end[1] <= 600)
 
+    def test_talgana_approach_uses_gadaro_teleport_and_verified_crossing(self):
+        runner = self.runner()
+        entry = next(e for e in runner.catalog if e['id'] == 'cat_49')
+        self.assertEqual(entry['approach'], 'talgana_via_gadaro')
+        with patch.object(runner, 'teleport', wraps=runner.teleport) as teleport, \
+             patch.object(runner, 'walk_gadaro_talgana') as walk, \
+             patch.object(runner, 'world', side_effect=RuntimeError('source teleport')):
+            with self.assertRaisesRegex(RuntimeError, 'source teleport'):
+                teleport(entry)
+            self.assertEqual(teleport.call_args.args[0]['id'], 'cat_46')
+            walk.assert_not_called()
+
+        road = RoadMap.from_segments(runner.maps['山之国加达洛'])
+        positions = [(593, 392), (621, 392), (625, 477), (652, 474),
+                     (679, 477), (706, 477), (726, 477)]
+        runner.locate = Mock(side_effect=[('山之国加达洛', point, [], road) for point in positions]
+                             + [('塔尔加纳山道', (545, 178), [], road)])
+        runner.crossing_map_name = Mock(side_effect=[None] * 5 + ['塔尔加纳山道'])
+        runner.world = Mock(side_effect=[(0, 570), (1, 810), (2, 1010), (3, 1100), (3, 638)])
+        nodes = ['Gate', 'Cliff', 'Rock', 'Moss']
+        runner.reco = Mock(side_effect=lambda node, frame: SimpleNamespace(
+            best_result=SimpleNamespace(box=[frame[1], 0, 1, 1])) if node.endswith(nodes[frame[0]]) else None)
+        runner.action = Mock()
+        runner.walk_gadaro_talgana({}, entry)
+        self.assertEqual(runner.action.call_count, 12)
+        self.assertEqual(runner.locate.call_args.args[0], entry)
+
+    def test_talgana_crossing_rejects_unknown_landmark_and_wrong_landing(self):
+        for destination in (None, '塔尔加纳山道'):
+            with self.subTest(destination=destination):
+                runner = self.runner()
+                road = RoadMap.from_segments(runner.maps['山之国加达洛'])
+                runner.locate = Mock(side_effect=[('山之国加达洛', (596, 392), [], road),
+                                                 ('山之国加达洛', (628, 392), [], road),
+                                                 ('山之国加达洛', (628, 477), [], road),
+                                                 ('山之国加达洛', (729, 477), [], road),
+                                                 ('塔尔加纳山道', (725, 603), [], road)])
+                runner.crossing_map_name = Mock(return_value=destination)
+                runner.world = Mock()
+                runner.reco = Mock(return_value=None)
+                runner.action = Mock()
+                with self.assertRaisesRegex(RuntimeError, '场景标志不符|北侧落点'):
+                    runner.walk_gadaro_talgana({}, {})
+                self.assertEqual(runner.action.call_count, 4)
+
+    def test_talgana_road_links_north_entry_to_lower_left_feather(self):
+        road = RoadMap.from_segments(self.runner().maps['塔尔加纳山道'])
+        path = road.path((545, 178), (393, 484.5))
+        for x, y in [(598, 178), (598, 239), (525, 239), (525, 299),
+                     (471, 299), (471, 360), (398, 360), (398, 421)]:
+            self.assertTrue(any(abs(px - x) <= 10 and abs(py - y) <= 10 for px, py in path), (x, y))
+        self.assertEqual(road.step((545, 178), (393, 484.5))[0], 'right')
+
     def snake_head_runner(self, positions, interactions):
         runner = self.runner()
         runner.world = Mock(side_effect=positions)
@@ -825,6 +878,39 @@ class CatDiaryTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "确认文字不符"):
                 runner.wait_confirm("帕德列", "^帕德列$", ["古代树之村 帕德列"])
 
+    def test_late_announcement_reopens_diary_once(self):
+        for final_frame in ("diary", "announcement"):
+            with self.subTest(final_frame=final_frame):
+                runner = self.runner()
+                runner.frame = Mock(side_effect=["world", "announcement", final_frame])
+                runner.world = Mock()
+                runner.action = Mock()
+                runner.diary_ready = Mock(side_effect=lambda frame: frame == "diary")
+                runner.reco = Mock(side_effect=lambda node, frame:
+                                   node == "StartUpCloseAnnouncement" and frame == "announcement")
+                if final_frame == "diary":
+                    runner.open_diary()
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "CatDiaryTitle"):
+                        runner.open_diary()
+                self.assertEqual(runner.world.call_count, 2)
+                self.assertEqual([call.args[0] for call in runner.action.call_args_list],
+                                 ["CatDiaryOpen", "CatDiaryOpen"])
+
+    def test_izana_confirmation_accepts_observed_country_prefix_ocr(self):
+        entry = next(entry for entry in load_catalog() if entry["id"] == "cat_57")
+        runner = self.runner()
+        runner.frame = Mock(return_value=None)
+        runner.text = Mock(return_value="即将移动到已之国 伊刹那。")
+        yes = object()
+        runner.reco = Mock(side_effect=lambda node, *args: yes if node == "CatDiaryConfirmYes" else True)
+        self.assertIs(runner.wait_confirm(entry["teleport"], "^伊刹那$", entry["world_names"]), yes)
+
+        runner.text.return_value = "即将移动到已之国 那古萨无。"
+        with patch("cat_diary.time.monotonic", side_effect=[0, 0, 11]):
+            with self.assertRaisesRegex(RuntimeError, "确认文字不符"):
+                runner.wait_confirm(entry["teleport"], "^伊刹那$", entry["world_names"])
+
     def test_confirmation_ignores_tiny_punctuation_but_preserves_real_digits(self):
         runner = self.runner()
         label = SimpleNamespace(text="即将移动到曙光都市埃尔吉昂", box=[471, 288, 314, 29], score=0.999)
@@ -927,7 +1013,8 @@ class CatDiaryTests(unittest.TestCase):
                 runner = self.runner()
                 entry = next(e for e in runner.catalog if e["id"] == entry_id)
                 selected = initially_selected
-                label = SimpleNamespace(best_result=SimpleNamespace(text=entry["teleport"]))
+                label = SimpleNamespace(best_result=SimpleNamespace(text=entry["teleport"]),
+                                        box=SimpleNamespace(x=600, y=400, w=90, h=24))
                 runner.world = Mock()
                 runner.frame = Mock()
                 runner.wait = Mock()
@@ -963,7 +1050,8 @@ class CatDiaryTests(unittest.TestCase):
             with self.subTest(entry=entry_id, panel=panel_visible, destination=destination_visible):
                 runner = self.runner()
                 entry = next(e for e in runner.catalog if e["id"] == entry_id)
-                outer = SimpleNamespace(best_result=SimpleNamespace(text="蛇骨岛"))
+                outer = SimpleNamespace(best_result=SimpleNamespace(text="蛇骨岛"),
+                                        box=SimpleNamespace(x=600, y=400, w=90, h=24))
                 inner = SimpleNamespace(best_result=SimpleNamespace(text=entry["world_names"][0]))
                 yes = object()
                 runner.world = Mock()
@@ -1002,7 +1090,8 @@ class CatDiaryTests(unittest.TestCase):
         runner = self.runner()
         entry = next(entry for entry in runner.catalog if entry["id"] == "cat_23")
         outer, front_gate, throne = [
-            SimpleNamespace(best_result=SimpleNamespace(text=name))
+            SimpleNamespace(best_result=SimpleNamespace(text=name),
+                            box=SimpleNamespace(x=600, y=400, w=90, h=24))
             for name in ("魔兽城", "魔兽城", "魔兽城宝座")
         ]
         yes = object()
@@ -1034,19 +1123,55 @@ class CatDiaryTests(unittest.TestCase):
         self.assertEqual([call.args[0] for call in runner.click.call_args_list], [outer, throne, yes])
         self.assertEqual(entry["world_names"], ["魔兽城宝座"])
 
+    def test_world_destination_under_domain_button_is_repositioned(self):
+        runner = self.runner()
+        entry = next(entry for entry in runner.catalog if entry["id"] == "cat_62")
+        blocked = SimpleNamespace(best_result=SimpleNamespace(text="温泉"),
+                                  box=SimpleNamespace(x=1213, y=694, w=43, h=24),
+                                  all_results=[SimpleNamespace(box=[1213, 694, 43, 24])])
+        clear = SimpleNamespace(best_result=SimpleNamespace(text="温泉"),
+                                box=SimpleNamespace(x=1100, y=368, w=43, h=24))
+        frames = iter([np.zeros((720, 1280, 3), dtype=np.uint8) for _ in range(2)])
+        candidates = iter([blocked, blocked, clear])
+        runner.world = Mock()
+        runner.wait = Mock()
+        runner.select_region = Mock()
+        runner.frame = Mock(side_effect=lambda: next(frames))
+        runner.reco = Mock(side_effect=lambda node, frame, override=None:
+                           next(candidates) if node == "CatDiaryDestination"
+                           else node in ("CatDiaryWorldMap", "CatDiaryEraSelected"))
+        runner.click = Mock()
+        runner.action = Mock()
+        yes = object()
+        runner.wait_confirm = Mock(return_value=yes)
+        runner.teleport(entry)
+        self.assertEqual([call.args[0] for call in runner.click.call_args_list], [clear, yes])
+        pan = next(call.args[1]["CatDiaryPan"] for call in runner.action.call_args_list
+                   if call.args[0] == "CatDiaryPan")
+        self.assertEqual(pan["end"][1] - pan["begin"][1], -330)
+
     def test_empty_world_map_requires_ready_controls_and_bounded_scan(self):
-        for domain, era in [(True, True), (False, True), (True, False)]:
-            with self.subTest(domain=domain, era=era):
+        # 未来东方的海域画面被 OCR 误读为占满识别区域的 G。
+        false_label = SimpleNamespace(box=[0, 182, 1280, 538], text="G")
+        era_ready = object()
+        empty_sea = np.zeros((720, 1280, 3), dtype=np.uint8)
+        for domain, era, labels in product(
+            (True, False), (True, False),
+            (None, SimpleNamespace(all_results=[false_label])),
+        ):
+            with self.subTest(domain=domain, era=era, labels=labels):
                 runner = self.runner()
                 runner.world = Mock()
-                runner.wait = Mock(return_value='era-ready')
-                runner.frame = Mock(return_value='empty-sea')
+                runner.wait = Mock(return_value=era_ready)
+                runner.frame = Mock(return_value=empty_sea)
                 runner.select_region = Mock()
                 runner.action = Mock()
                 runner.click = Mock()
-                runner.reco = Mock(side_effect=lambda node, frame, *args: (
-                    (frame == 'era-ready' or era) if node == 'CatDiaryEraSelected' else
-                    domain if node == 'CatDiaryDomain' else node == 'CatDiaryWorldMap'))
+                runner.reco = Mock(side_effect=lambda node, frame, override=None: (
+                    (frame is era_ready or era) if node == 'CatDiaryEraSelected' else
+                    domain if node == 'CatDiaryDomain' else
+                    labels if node == 'CatDiaryDestination'
+                    and override[node]['expected'] == ['.+'] else node == 'CatDiaryWorldMap'))
                 entry = next(e for e in runner.catalog if e['id'] == 'cat_71')
                 reason = '未找到已解锁' if domain and era else '控件未就绪'
                 with self.assertRaisesRegex(RuntimeError, reason):
@@ -1447,15 +1572,20 @@ class CatDiaryTests(unittest.TestCase):
         runner.action.assert_not_called()
 
     def test_occlusion_search_only_moves_on_calibrated_roads(self):
-        runner = self.runner()
-        entry = next(e for e in runner.catalog if e["id"] == "cat_46")
-        road = RoadMap.from_segments(runner.maps["山之国加达洛"])
-        runner.interact = Mock(side_effect=[False, False, True])
-        runner.locate = Mock(return_value=("山之国加达洛", (595, 393), [], road))
-        runner.action = Mock()
-        runner.chase(entry)
-        self.assertEqual(runner.action.call_count, 1)
-        self.assertEqual(runner.action.call_args.args[1]["CatDiarySwipe"]["end"], [20, 450])
+        for clue, name, landing, end in (
+            ("cat_46", "山之国加达洛", (595, 393), [20, 450]),
+            ("cat_35", "劳拉巨蛋城", (487, 445), [380, 450]),
+        ):
+            with self.subTest(name=name):
+                runner = self.runner()
+                entry = next(e for e in runner.catalog if e["id"] == clue)
+                road = RoadMap.from_segments(runner.maps[name])
+                runner.interact = Mock(side_effect=[False, False, True])
+                runner.locate = Mock(return_value=(name, landing, [], road))
+                runner.action = Mock()
+                runner.chase(entry)
+                self.assertEqual(runner.action.call_count, 1)
+                self.assertEqual(runner.action.call_args.args[1]["CatDiarySwipe"]["end"], end)
 
     def test_invalid_parameters_and_callback_exceptions_are_failures(self):
         for params in ([], {"max_minutes": True}, {"max_minutes": 0}, {"max_steps": 0}, {"max_steps": 601}):

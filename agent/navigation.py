@@ -51,6 +51,20 @@ def marker_position(marker):
     return position
 
 
+def walk_road(runner, road, target, direction, duration, *, moving=False, session=None, node='CatDiarySwipe'):
+    """实际路线共用同一横移控制器。换道和不支持独立触点的设备沿用原滑动。"""
+    session = session or runner.navigation_session
+    if session is not None and target is not None and direction in ('left', 'right'):
+        from minimap_motion import hold_horizontal
+        if hold_horizontal(session, road, target, direction, moving=moving):
+            return
+    dx, dy = DIRECTIONS[direction]
+    runner.action(node, {node: {
+        'begin': [200, 450], 'end': [200 + dx * 180, 450 + dy * 180],
+        'duration': duration, 'post_delay': 1500 if dy else 200,
+    }})
+
+
 class Navigator:
     def __init__(self, context):
         self.context = context
@@ -113,6 +127,10 @@ class Navigator:
 
     def navigation_interrupted(self, frame):
         return bool(self.reco('NavigationBattle', frame) or self.reco('NavigationRewards', frame))
+
+    def motion_interrupted(self, frame):
+        """按住时只观察，必须先释放触点，才能由原任务发起其他操作。"""
+        return self.navigation_interrupted(frame)
 
     def localize(self, aliases=(), road_key=None, movement=None, exact=False, audit=False):
         from minimap_navigation import MiniMapNavigator, NavigationInterrupted
@@ -209,13 +227,10 @@ class Navigator:
         session = self.localize(aliases, movement=movement)
         return session.map_name, session.position
 
-    def move(self, direction, duration, expected_map, previous):
+    def move(self, direction, duration, expected_map, previous, *, target=None):
         self.world()
         dx, dy = DIRECTIONS[direction]
-        self.action("NavigationSwipe", {"NavigationSwipe": {
-            "begin": [200, 450], "end": [200 + dx * 180, 450 + dy * 180],
-            "duration": duration, "post_delay": 1500 if dy else 200,
-        }})
+        walk_road(self, None, target, direction, duration, node='NavigationSwipe')
         self.navigation_movement = direction
         name, position = self.position(expected_map)
         delta = (position[0] - previous[0], position[1] - previous[1])
@@ -258,7 +273,7 @@ class NavigationBaruokiRoute(CustomAction):
                     step = route_step(position, target, tolerance)
                     if step is None:
                         break
-                    position = nav.move(*step, "巴尔沃基", position)
+                    position = nav.move(*step, "巴尔沃基", position, target=target)
                 if route_step(position, target, tolerance) is not None:
                     raise RuntimeError(f"路点 {target} 超过 20 步")
             nav.audit_navigation((600, 254), 8)

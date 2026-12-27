@@ -12,8 +12,9 @@ import cv2
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'agent'))
-from minimap_navigation import (LocalizationLost, MAP_ROI, MINI_ROI, MapAtlas,
-                                MiniMapNavigator, Observation, parse_route, pulse_position)
+from minimap_navigation import (FROZEN_WEST_MAP_ROI, LocalizationLost, MAP_ROI, MINI_ROI,
+                                ROAD99_MAP_ROI, MapAtlas, MiniMapNavigator, Observation,
+                                parse_route, pulse_position)
 from navigation import NavigationMiniMapRoute
 
 
@@ -32,6 +33,26 @@ def sequence(two=False, frozen=False, occluded=False):
 
 
 class PulseTests(unittest.TestCase):
+    def test_frozen_west_ignores_the_patrol_outside_the_north_road(self):
+        with np.load(Path(__file__).parent / 'fixtures/cat_diary_frozen_west_pulse.npz') as sample:
+            player = sample['player']
+            patrol = sample['patrol']
+        frames = np.zeros((len(player), 720, 1280, 3), np.uint8)
+        frames[:, 90:164, 670:760] = player
+        frames[:, 218:295, 277:385] = patrol
+        with self.assertRaisesRegex(LocalizationLost, '呼吸环候选不唯一：2'):
+            pulse_position(frames, MAP_ROI)
+        self.assertLess(math.dist(pulse_position(frames, FROZEN_WEST_MAP_ROI), (713, 126)), 5)
+
+    def test_road99_west_landing_needs_full_ring_at_map_edge(self):
+        with np.load(Path(__file__).parent / 'fixtures/cat_diary_road99_edge.npz') as sample:
+            patch = sample['frames']
+        frames = np.zeros((len(patch), 720, 1280, 3), np.uint8)
+        frames[:, 178:263, 120:230] = patch
+        with self.assertRaises(LocalizationLost):
+            pulse_position(frames, MAP_ROI)
+        self.assertLess(math.dist(pulse_position(frames, ROAD99_MAP_ROI), (165, 219)), 5)
+
     def test_breathing_radius_and_static_yellow_quest(self):
         self.assertLess(math.dist(pulse_position(sequence()), (1140, 95)), 1)
 

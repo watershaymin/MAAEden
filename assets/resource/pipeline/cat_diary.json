@@ -154,6 +154,7 @@
         "recognition": "TemplateMatch",
         "template": [
             "CatDiary/Marker.png",
+            "CatDiary/MarkerSmall.png",
             "CatDiary/MarkerNazrik.png",
             "CatDiary/MarkerKunlun.png",
             "CatDiary/MarkerVermilion.png"
@@ -428,6 +429,29 @@
         "roi": [570, 500, 140, 120],
         "method": 10001,
         "threshold": 0.95
+    },
+    "CatDiaryCathedralSouthExit": {
+        "desc": "在次元大圣堂传送落点向南一步后，识别通往冻时领域西侧的门。",
+        "recognition": "TemplateMatch",
+        "template": "CatDiary/CathedralSouthExit.png",
+        "roi": [570, 470, 140, 87],
+        "threshold": 0.9
+    },
+    "CatDiaryIndustrialRuinsExit": {
+        "desc": "仅在工业都市废墟区域A完整标题及传送落点通过后，识别通往废道公路99的出口。",
+        "recognition": "TemplateMatch",
+        "template": "CatDiary/TimeTowerExit.png",
+        "roi": [570, 485, 140, 115],
+        "method": 10001,
+        "threshold": 0.9
+    },
+    "CatDiaryStarTowerExit": {
+        "desc": "仅在星之塔1楼完整标题及传送落点通过后识别通往柯林达平原的出口，复用已实测匹配的门图标。",
+        "recognition": "TemplateMatch",
+        "template": "CatDiary/TimeTowerExit.png",
+        "roi": [570, 530, 140, 120],
+        "method": 10001,
+        "threshold": 0.9
     },
     "CatDiaryTimeTowerExit": {
         "desc": "仅在时之塔1楼完整标题和已验证落点通过后，识别通往克鲁利大道的出口按钮。",
@@ -830,6 +854,51 @@
             260,
             160,
             150
+        ],
+        "threshold": 0.9
+    },
+    "CatDiaryGadaroPassageGate": {
+        "desc": "加达洛南门向东进入塔尔加纳山道的连接路起点。",
+        "recognition": "TemplateMatch",
+        "template": "CatDiary/GadaroPassageGate.png",
+        "roi": [
+            0,
+            0,
+            1280,
+            320
+        ],
+        "threshold": 0.9
+    },
+    "CatDiaryGadaroPassageCliff": {
+        "recognition": "TemplateMatch",
+        "template": "CatDiary/GadaroPassageCliff.png",
+        "roi": [
+            0,
+            0,
+            1280,
+            320
+        ],
+        "threshold": 0.9
+    },
+    "CatDiaryGadaroPassageRock": {
+        "recognition": "TemplateMatch",
+        "template": "CatDiary/GadaroPassageRock.png",
+        "roi": [
+            0,
+            0,
+            1280,
+            320
+        ],
+        "threshold": 0.9
+    },
+    "CatDiaryGadaroPassageMoss": {
+        "recognition": "TemplateMatch",
+        "template": "CatDiary/GadaroPassageMoss.png",
+        "roi": [
+            0,
+            0,
+            1280,
+            320
         ],
         "threshold": 0.9
     },

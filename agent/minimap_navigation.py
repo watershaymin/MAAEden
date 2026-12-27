@@ -10,9 +10,15 @@ import time
 import cv2
 import numpy as np
 
+from minimap_tracking import feather_hints, stationary_rings
+
 LOG = logging.getLogger(__name__)
 MINI_ROI = (1020, 20, 242, 155)
 MAP_ROI = (165, 80, 955, 540)
+# 废道公路99的西侧入口将角色环放在 x≈165，默认左边界会裁掉圆周。
+ROAD99_MAP_ROI = (120, 80, 1000, 540)
+# 西侧寻猫只走圣堂外的北侧横道，南侧移动的巡逻图标也会拟合出脉动圆。
+FROZEN_WEST_MAP_ROI = (165, 80, 955, 130)
 
 
 class LocalizationLost(RuntimeError):
@@ -129,7 +135,7 @@ def pulse_candidates(frames, roi=MINI_ROI, previous=None, max_distance=150):
     dynamic = ((energy > 3) & gold.any(axis=0)).astype(np.uint8)
     dynamic = cv2.morphologyEx(dynamic, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
     count, labels, stats, _ = cv2.connectedComponentsWithStats(dynamic, 8)
-    factor = 2 if roi == MAP_ROI else 1
+    factor = 2 if roi in (MAP_ROI, ROAD99_MAP_ROI, FROZEN_WEST_MAP_ROI) else 1
     circles = temporal_circles(energy * gold.any(axis=0), factor)
     # 相邻任务菱形与角色光晕相接时，外侧金色能量可能拟合成两者之间的圆。
     # 优先用角色较亮的内圈拟合；没有亮圈证据的区域仍沿用原圆周检测。
@@ -200,6 +206,22 @@ def pulse_candidates(frames, roi=MINI_ROI, previous=None, max_distance=150):
         point = (float(center[0] + roi[0]), float(center[1] + roi[1]))
         if previous is None or math.dist(point, previous) <= max_distance:
             candidates.append(point)
+    # 外环贴着任务菱形时，霍夫圆可能偏向箭头或把两者拟合到一起。
+    # 复核独立的内孔序列，仍要求金色圆周有真实时序变化。只修正单一
+    # 邻近拟合，不用新证据抹掉相隔较远的第二个候选。
+    energy_gold = energy * gold.any(axis=0)
+    for ring in stationary_rings([crop(frame, roi) for frame in frames], factor):
+        if not any(circle_support(energy_gold, *ring, radius, factor) >= 13
+                   for radius in range(4 * factor, 12 * factor + 1)):
+            continue
+        point = (float(ring[0]+roi[0]), float(ring[1]+roi[1]))
+        if previous is not None and math.dist(point, previous) > max_distance:
+            continue
+        nearby = [i for i, p in enumerate(candidates) if math.dist(p, point) <= 9 * factor]
+        if not nearby:
+            candidates.append(point)
+        elif len(nearby) == 1 and math.dist(candidates[nearby[0]], point) > 1.5 * factor:
+            candidates[nearby[0]] = point
     return candidates
 
 
@@ -371,6 +393,8 @@ class MiniMapNavigator:
         self.allow_full_map = allow_full_map
         self.offset = (0., 0.)
         self.observation = None
+        self.motion_anchor = None
+        self.motion_ring = None
         self.frames = []
         self.map_frames = []
         self.full_map_fallbacks = 0
@@ -394,12 +418,13 @@ class MiniMapNavigator:
 
     def burst(self, count=8):
         frames = []
-        for _ in range(count):
+        for index in range(count):
+            if index:
+                time.sleep(.075)
             frame = self.runner.frame()
             if self.runner.navigation_interrupted(frame):
                 raise NavigationInterrupted('地图采集被战斗打断')
             frames.append(frame)
-            time.sleep(.075)
         return frames
 
     def accepts_name(self, name):
@@ -426,12 +451,18 @@ class MiniMapNavigator:
 
     def read_full_map_position(self, frames, name, road_key):
         nav = self.runner
+        if name == '废道公路99':
+            roi = ROAD99_MAP_ROI
+        elif name == '冻时领域' and road_key == '冻时领域-西':
+            roi = FROZEN_WEST_MAP_ROI
+        else:
+            roi = MAP_ROI
         for attempt in range(3):
             offset = map_offset(nav, frames[-1], road_key)
             marker = nav.reco('CatDiaryMarker', frames[-1])
             excluded = [match.box for match in marker.filtered_results] if marker else []
             try:
-                return frames, offset, pulse_position(frames, MAP_ROI, excluded=excluded)
+                return frames, offset, pulse_position(frames, roi, excluded=excluded)
             except LocalizationLost as exc:
                 if attempt == 2:
                     raise
@@ -444,6 +475,7 @@ class MiniMapNavigator:
 
     def calibrate(self, audit=False):
         from cat_diary import RoadMap, compact
+        self.motion_anchor = None
         nav = self.runner
         before = nav.world()
         if nav.navigation_interrupted(before):
@@ -580,13 +612,32 @@ class MiniMapNavigator:
             LOG.warning('MiniMap recalibrate: %s', exc)
             return self.calibrate()
 
+    def settled_frames(self):
+        """横移松手后先采四帧，只有两种圆心证据一致时才提前结束采样。"""
+        if self.motion_anchor is None:
+            return self.burst()
+        frames = self.burst(4)
+        mini = [crop(frame, MINI_ROI) for frame in frames]
+        rings = list(stationary_rings(mini, 1))
+        if len(rings) == 1:
+            centers = pulse_candidates(frames)
+            expected = tuple(v+origin for v, origin in zip(rings[0], MINI_ROI))
+            if len(centers) == 1 and math.dist(centers[0], expected) <= 1.5:
+                return frames
+        return frames + self.burst(4)
+
     def observe_only(self, movement=None):
         """跨区域路段可先尝试小图；由调用方确认新的地图或无图连接路。"""
-        self.frames = self.burst()
+        self.frames = self.settled_frames()
         self.atlas.excluded = feather_points(self.runner, self.frames[-1], True)
-        screen_previous = tuple(a+b for a, b in zip(self.position, self.offset))
+        anchor = self.motion_anchor
+        previous = anchor or self.position
+        self.motion_anchor = None
+        screen_previous = tuple(a+b for a, b in zip(previous, self.offset))
         result = self.atlas.observe(self.frames, screen_previous, movement)
         position = tuple(a-b for a, b in zip(result.position, self.offset))
+        if anchor and math.dist(anchor, position) > 22:
+            raise LocalizationLost('松手后实测落点与最后一帧横移位置不一致')
         try:
             self.road.nearest(position, 16)
         except RuntimeError as exc:
@@ -599,22 +650,60 @@ class MiniMapNavigator:
                     self.position, result.source, result.inliers, result.residual, result.score, result.margin)
         return self.position
 
-    def cat_targets(self):
+    def partial_targets(self, *, miniature=True):
+        """底板被挡时只在三帧都能确认羽毛笔画且投影在道路附近时采用。"""
+        frames = self.frames if miniature else self.map_frames
+        if len(frames) < 3:
+            return []
+        observations = []
+        for frame in frames[-3:]:
+            if miniature:
+                image = crop(frame, MINI_ROI)
+            else:
+                image = cv2.resize(crop(frame, MAP_ROI), None, fx=.5, fy=.5, interpolation=cv2.INTER_AREA)
+            observations.append(feather_hints(image))
+        if any(len(hints) != 1 for hints in observations):
+            return []
+        points = [hints[0] for hints in observations]
+        if any(math.dist(a, b) > 4 for a, b in zip(points, points[1:])):
+            return []
+        if miniature:
+            point = project_point(self.observation, points[-1], self.offset)
+        else:
+            point = tuple(2*v+origin-offset for v, origin, offset in zip(points[-1], MAP_ROI, self.offset))
+        try:
+            self.road.nearest(point, 18)
+        except RuntimeError:
+            return []
+        return [point]
+
+    def full_targets(self):
+        targets = [tuple(a-b for a, b in zip(point, self.offset))
+                   for point in feather_points(self.runner, self.map_frames[-1])]
+        return targets or self.partial_targets(miniature=False)
+
+    def cat_targets(self, *, searching=False):
         """近处逐帧更新羽毛；视野外坐标仅作有时限的搜索路点。"""
         now = time.monotonic()
         if self.observation is not None:
             first, second = [feather_points(self.runner, frame, True) for frame in self.frames[-2:]]
             points = [project_point(self.observation, point, self.offset) for point in second
                       if any(math.dist(point, other) <= 4 for other in first)]
+            if not points and not second:
+                points = self.partial_targets()
             if points:
                 self.target_positions, self.target_time, self.target_source = points, now, 'minimap'
                 return points
         # 刚展开的整图包含本轮最新目标；不能反复将旧地图帧当成新观测。
         if self.target_time < self.last_calibration:
-            self.target_positions = [tuple(a-b for a, b in zip(point, self.offset))
-                                     for point in feather_points(self.runner, self.map_frames[-1])]
+            self.target_positions = self.full_targets()
             self.target_time, self.target_source = now, 'map'
             return self.target_positions
+        # 已有实走搜索点时，沿途仍逐轮看小图和场景按钮，避免每一步反复
+        # 展开相同的空地图。用尽搜索点后仍须按原流程独立复查。
+        if (searching and self.observation is not None and not self.target_positions
+                and self.target_source == 'map' and now-self.target_time < 10):
+            return []
         # 视野外的目标可引导走向搜索区域；进入 45px 邻域、曾可见却丢失，
         # 或 20 秒仍未进入视野时，先刷新整图，不能用过期羽毛宣布到达。
         # 空结果也必须重新观察，不能让同一张空地图缓存耗尽原任务的四次缺失上限。
@@ -624,13 +713,12 @@ class MiniMapNavigator:
             if not self.target_positions:
                 LOG.warning('MiniMap refresh empty cat target from new full-map observation')
             self.calibrate()
-            self.target_positions = [tuple(a-b for a, b in zip(point, self.offset))
-                                     for point in feather_points(self.runner, self.map_frames[-1])]
+            self.target_positions = self.full_targets()
             self.target_time, self.target_source = time.monotonic(), 'map'
         return self.target_positions
 
     def follow(self, waypoints, max_steps=60):
-        from navigation import DIRECTIONS
+        from navigation import DIRECTIONS, walk_road
         self.calibrate()
         steps = 0
         stalled = 0
@@ -640,6 +728,7 @@ class MiniMapNavigator:
                 self.runner.check()
                 if steps + self.interactions >= max_steps:
                     raise RuntimeError('小地图导航超过移动步数上限')
+                step_target = target
                 try:
                     step = self.road.step(self.position, target)
                 except RuntimeError:
@@ -649,7 +738,8 @@ class MiniMapNavigator:
                         raise
                     index, edge = transition
                     if math.dist(self.position, edge['from']) > 10:
-                        step = self.road.step(self.position, edge['from'])
+                        step_target = edge['from']
+                        step = self.road.step(self.position, step_target)
                         if step is None:
                             raise RuntimeError('无法走到机关起点')
                     else:
@@ -669,10 +759,7 @@ class MiniMapNavigator:
                 direction, duration = step
                 previous = self.position
                 dx, dy = DIRECTIONS[direction]
-                self.runner.action('CatDiarySwipe', {'CatDiarySwipe': {
-                    'begin': [200, 450], 'end': [200 + dx * 180, 450 + dy * 180],
-                    'duration': duration, 'post_delay': 1500 if dy else 200,
-                }})
+                walk_road(self.runner, self.road, step_target, direction, duration, session=self)
                 steps += 1
                 self.locate(direction)
                 if dy and abs(self.position[0] - target[0]) <= 10:

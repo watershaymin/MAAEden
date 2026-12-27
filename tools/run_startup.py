@@ -136,7 +136,7 @@ def main() -> int:
     capture = MaaAdbScreencapMethodEnum.Encode
     input_method = MaaAdbInputMethodEnum.AdbShell
     config = {}
-    if args.task in ("CatDiary", "MenasAppraisal", "NavigationMiniMapRoute", "MonthlyStarTrial"):
+    if args.task in ("CatDiary", "MenasAppraisal", "NavigationMiniMapRoute", "NavigationBaruokiRoute", "MonthlyStarTrial"):
         # 实时导航、战斗和逐把鉴定需要及时截图。只复用明确匹配用户所选地址的模拟器配置。
         devices = [device for device in Toolkit.find_adb_devices() if device.address == args.address
                    and device.adb_path.resolve() == args.adb_path.resolve()]

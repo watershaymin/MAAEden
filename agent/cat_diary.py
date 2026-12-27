@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 from maa.custom_action import CustomAction
 
-from navigation import DIRECTIONS, Navigator, marker_position
+from navigation import DIRECTIONS, Navigator, marker_position, walk_road
 
 
 LOG = logging.getLogger(__name__)
@@ -413,13 +413,30 @@ class CatDiaryRunner(Navigator):
     def diary_ready(self, frame):
         return self.reco("CatDiaryPanel", frame) and self.reco("CatDiaryTitle", frame)
 
+    def cat_button(self, frame, *, quick=False):
+        # 导航采样时全屏跑 13 个尺寸会让目标在两次截图之间跑远。
+        # 颜色只提名局部区域，最终必须通过原模板及阈值；停步时保留全屏兜底。
+        if isinstance(frame, np.ndarray):
+            from minimap_tracking import button_regions
+            for roi in button_regions(frame)[:3]:
+                button = self.reco("CatDiaryInteract", frame, {"CatDiaryInteract": {"roi": roi}})
+                if button:
+                    return button
+            if quick:
+                return None
+        return self.reco("CatDiaryInteract", frame)
+
+    def motion_interrupted(self, frame):
+        return (super().navigation_interrupted(frame)
+                or (self.tracking_cat and bool(self.cat_button(frame, quick=True))))
+
     def navigation_interrupted(self, frame):
         if super().navigation_interrupted(frame):
             return True
         # 羽毛按钮可能在滑动结束后的定位采样期间才出现。追猫时优先
         # 完成已识别交互，不让后续开图或图例重叠阻断；仍须实际回到日记。
         if (self.tracking_cat and self.reco("StartUpWorldReady", frame)
-                and self.reco("CatDiaryInteract", frame) and self.interact()):
+                and self.cat_button(frame, quick=True) and self.interact()):
             raise DiaryOpened("导航采样期间完成猫交互并返回日记")
         return False
 
@@ -429,12 +446,25 @@ class CatDiaryRunner(Navigator):
             return
         if self.reco("NavigationLocalMap", frame):
             self.action("NavigationToggleLocalMap")
-        try:
-            self.world()
-        except DiaryOpened:
-            return
-        self.action("CatDiaryOpen")
-        self.wait("CatDiaryTitle")
+        for attempt in range(2):
+            try:
+                self.world()
+            except DiaryOpened:
+                return
+            self.action("CatDiaryOpen")
+            until = min(self.deadline, time.monotonic() + 10)
+            while time.monotonic() < until:
+                frame = self.frame()
+                if self.diary_ready(frame):
+                    return
+                if self.reco("StartUpCloseAnnouncement", frame):
+                    if attempt == 0:
+                        LOG.warning("CatDiary 打开日记时出现公告，恢复主界面后重试一次")
+                    break
+                time.sleep(0.1)
+            else:
+                break
+        raise RuntimeError("等待画面超时：CatDiaryTitle")
 
     def read_diary_page(self, position):
         last = None
@@ -555,11 +585,34 @@ class CatDiaryRunner(Navigator):
     def teleport(self, entry):
         self.reset_navigation()
         self.tracking_cat = False
+        if entry.get("approach") == "star_tower_exit":
+            source = dict(next(e for e in self.catalog if e["id"] == "cat_12"),
+                          map_names=["星之塔1楼"])
+            self.teleport(source)
+            self.leave_star_tower(source, entry)
+            return
+        if entry.get("approach") == "industrial_ruins_exit":
+            source = dict(next(e for e in self.catalog if e["id"] == "cat_38"),
+                          map_names=["工业都市废墟区域A"])
+            self.teleport(source)
+            self.leave_industrial_ruins(source, entry)
+            return
         if entry.get("approach") == "ship_graveyard_exit":
             source = dict(next(e for e in self.catalog if e["id"] == "cat_53"),
                           map_names=["船墓第一只中型船船底"])
             self.teleport(source)
             self.leave_ship_graveyard(source, entry)
+            return
+        if entry.get("approach") == "cathedral_south_exit":
+            source = {
+                "era": entry["era"],
+                "region": entry["region"],
+                "location": "次元大圣堂",
+                "teleport": "次元大圣堂",
+                "map_names": ["次元大圣堂"],
+            }
+            self.teleport(source)
+            self.leave_dimensional_cathedral(source, entry)
             return
         if entry.get("approach") == "angal_wasteland":
             source = next(e for e in self.catalog if e["id"] == "cat_71")
@@ -570,6 +623,12 @@ class CatDiaryRunner(Navigator):
             source = next(e for e in self.catalog if e["id"] == "cat_65")
             self.teleport(source)
             self.walk_nagsham_vermilion(source, entry)
+            return
+        if entry.get("approach") == "talgana_via_gadaro":
+            source = dict(next(e for e in self.catalog if e["id"] == "cat_46"),
+                          map_names=["山之国加达洛"])
+            self.teleport(source)
+            self.walk_gadaro_talgana(source, entry)
             return
         if entry.get("approach") == "kunlun_slide":
             # 昆仑山从殿外冰坡进入；妖魔殿寻猫现在需要进入一楼，不能沿用该进场。
@@ -659,7 +718,13 @@ class CatDiaryRunner(Navigator):
             if not self.reco("CatDiaryWorldMap", frame):
                 raise RuntimeError("选择目的地时世界地图不可见")
             label = self.reco("CatDiaryDestination", frame, {"CatDiaryDestination": {"expected": [outer_expected]}})
+            # 广域按钮覆盖右下角，地名仍可能透过按钮被 OCR 读到。
+            # 先把被遮挡的地点向上拖出按钮，再重新确认。
+            blocked = False
             if label:
+                box = label.box
+                blocked = box.x + box.w / 2 >= 1130 and box.y + box.h / 2 >= 585
+            if label and not blocked:
                 self.click(label)
                 if "world_panel" in entry:
                     # 蛇骨岛先展开独立地图；城镇子菜单则由 wait_confirm 处理。
@@ -675,12 +740,15 @@ class CatDiaryRunner(Navigator):
                 break
             labels = self.reco("CatDiaryDestination", frame,
                                {"CatDiaryDestination": {"expected": [".+"]}})
+            # 空白海域的 OCR 可能把整幅搜索区作为一个文本框返回。
+            label_boxes = [result.box for result in labels.all_results
+                           if result.box[2] < frame.shape[1]] if labels else []
             # 未来东方地图边缘可只有海域、没有地点文字。完整地图控件同帧就绪时
             # 继续原有有限扫描；弹窗遮罩或时代过渡期间仍不能盲拖。
-            if not labels and not (self.reco("CatDiaryDomain", frame)
-                                   and self.reco("CatDiaryEraSelected", frame, selected_roi)):
+            if not label_boxes and not (self.reco("CatDiaryDomain", frame)
+                                        and self.reco("CatDiaryEraSelected", frame, selected_roi)):
                 raise RuntimeError("世界地图标签不可读且控件未就绪，无法选择拖动起点")
-            begin, end = world_pan_points(pans[attempt], [r.box for r in labels.all_results] if labels else [])
+            begin, end = world_pan_points(south if blocked else pans[attempt], label_boxes)
             self.action("CatDiaryPan", {"CatDiaryPan": {"begin": begin, "end": end}})
         raise RuntimeError(f"世界地图未找到已解锁的传送点：{target}（{era}/{entry['region']}）")
 
@@ -856,12 +924,8 @@ class CatDiaryRunner(Navigator):
             if step == 18 or next_step is None:
                 raise RuntimeError("那古萨无南门未能确认出口坐标")
             movement, duration = next_step
-            dx, dy = DIRECTIONS[movement]
             LOG.warning("CatDiary 跨区 那古萨无南门 第%s步：%s，%s %sms", step+1, position, movement, duration)
-            self.action("CatDiarySwipe", {"CatDiarySwipe": {
-                "begin": [200, 450], "end": [200+180*dx, 450+180*dy],
-                "duration": duration, "post_delay": 1500 if dy else 200,
-            }})
+            walk_road(self, road, (678, 531), movement, duration)
             previous = position
         self.action("CatDiarySwipe", {"CatDiarySwipe": {
             "begin": [200, 450], "end": [200, 630], "duration": 600, "post_delay": 1500,
@@ -904,6 +968,79 @@ class CatDiaryRunner(Navigator):
                 "begin": [200, 450], "end": [380, 450], "duration": 600, "post_delay": 200,
             }})
         raise RuntimeError("那古萨无南门连接路超过 12 步，未确认进入红叶街道")
+
+    def walk_gadaro_talgana(self, source, entry):
+        # 塔尔加纳山道的世界地图仅显示地名，从加达洛下层右侧的南门进入。
+        previous = movement = None
+        stalled = 0
+        for step in range(13):
+            self.check()
+            name, position, _, road = self.locate(source, previous, movement)
+            if name != "山之国加达洛" or (previous is None and math.dist(position, (596, 392)) > 25):
+                raise RuntimeError(f"加达洛南门起点不符：{name} {position}")
+            on_route = ((abs(position[1] - 392) <= 12 and 570 <= position[0] <= 645)
+                        or (abs(position[0] - 628) <= 12 and 380 <= position[1] <= 489)
+                        or (abs(position[1] - 477) <= 12 and 614 <= position[0] <= 744))
+            if not on_route:
+                raise RuntimeError(f"加达洛偏离已验证南门道路：{position}")
+            if math.dist(position, (729, 477)) <= 10:
+                break
+            if previous is not None:
+                dx, dy = DIRECTIONS[movement]
+                progress = (position[0] - previous[0]) * dx + (position[1] - previous[1]) * dy
+                stalled = stalled + 1 if progress < 3 else 0
+                if stalled >= 3:
+                    raise RuntimeError("加达洛南门连续三步没有预期位移")
+            next_step = road.step(position, (729, 477))
+            if step == 12 or next_step is None:
+                raise RuntimeError("加达洛南门未能确认出口坐标")
+            movement, duration = next_step
+            LOG.warning("CatDiary 跨区 加达洛南门 第%s步：%s，%s %sms", step + 1, position, movement, duration)
+            walk_road(self, road, (729, 477), movement, duration)
+            previous = position
+        LOG.warning("CatDiary 跨区 加达洛南门 第%s步：%s，down 600ms", step + 1, position)
+        self.action("CatDiarySwipe", {"CatDiarySwipe": {
+            "begin": [200, 450], "end": [200, 630], "duration": 600, "post_delay": 1500,
+        }})
+        self.reset_navigation()
+
+        previous_landmark = None
+        stalled = 0
+        nodes = tuple("CatDiaryGadaroPassage" + name for name in ("Gate", "Cliff", "Rock", "Moss"))
+        for step in range(9):
+            self.check()
+            name = self.crossing_map_name(("山之国加达洛", "塔尔加纳山道"))
+            if name == "塔尔加纳山道":
+                self.reset_navigation()
+                name, position, _, _ = self.locate(entry)
+                if name != "塔尔加纳山道" or math.dist(position, (545, 178)) > 30:
+                    raise RuntimeError(f"未确认塔尔加纳山道北侧落点：{name} {position}")
+                LOG.warning("CatDiary 已从加达洛南门进入塔尔加纳山道，连接路移动 %s 步", step)
+                return
+            if name is not None:
+                raise RuntimeError(f"加达洛南门连接路出现意外地图：{name}")
+            frame = self.world()
+            matches = [(stage, result.best_result.box[0]) for stage, node in enumerate(nodes)
+                       if (result := self.reco(node, frame))]
+            if not matches:
+                raise RuntimeError("加达洛南门连接路场景标志不符")
+            stage, x = max(matches)
+            if previous_landmark is None and stage != 0:
+                raise RuntimeError("加达洛南门未确认连接路起点")
+            if previous_landmark is not None:
+                if stage < previous_landmark[0]:
+                    raise RuntimeError("加达洛南门连接路场景顺序异常")
+                stalled = stalled + 1 if stage == previous_landmark[0] and previous_landmark[1] - x < 3 else 0
+                if stalled >= 3:
+                    raise RuntimeError("加达洛南门连接路连续三步没有预期场景位移")
+            previous_landmark = (stage, x)
+            if step == 8:
+                break
+            LOG.warning("CatDiary 跨区 加达洛南门连接路 第%s步，right 600ms", step + 1)
+            self.action("CatDiarySwipe", {"CatDiarySwipe": {
+                "begin": [200, 450], "end": [380, 450], "duration": 600, "post_delay": 1100,
+            }})
+        raise RuntimeError("加达洛南门连接路超过 8 步，未确认进入塔尔加纳山道")
 
     def walk_konium_igoma(self, source, entry):
         # 蛇首在世界地图上只有地名，没有传送按钮。先沿柯尼姆已实走的主街西行，
@@ -1042,12 +1179,8 @@ class CatDiaryRunner(Navigator):
                     else:
                         raise RuntimeError("异元晶控制所尚未确认出口按钮")
                 movement, duration = next_step
-                dx, dy = DIRECTIONS[movement]
                 LOG.warning("CatDiary 跨层 %s 第%s步：%s，%s %sms", road_key, step + 1, position, movement, duration)
-                self.action("CatDiarySwipe", {"CatDiarySwipe": {
-                    "begin": [200, 450], "end": [200 + dx * 180, 450 + dy * 180],
-                    "duration": duration, "post_delay": 1500 if dy else 200,
-                }})
+                walk_road(self, road, target, movement, duration)
                 previous = position
             else:
                 raise RuntimeError(f"异元晶控制所跨层超过 40 步：{road_key}")
@@ -1060,6 +1193,56 @@ class CatDiaryRunner(Navigator):
         if name != "异元晶控制所研究中心" or math.dist(position, (498, 462)) > 20:
             raise RuntimeError(f"未确认进入研究中心深处：{name} {position}")
         LOG.warning("CatDiary 已确认进入异元晶控制所研究中心深处")
+
+    def leave_star_tower(self, source, entry):
+        name, position, _, _ = self.locate(source)
+        if name != "星之塔1楼" or math.dist(position, (687, 456)) > 20:
+            raise RuntimeError(f"星之塔出口起点不符：{name} {position}")
+        frame = self.wait("CatDiaryStarTowerExit")
+        button = self.reco("CatDiaryStarTowerExit", frame)
+        if not button or not self.reco("StartUpWorldReady", frame):
+            raise RuntimeError("星之塔出口未就绪")
+        self.click(button)
+        self.wait_area_transition()
+        name, position, _, _ = self.locate(entry)
+        if name != "柯林达平原" or math.dist(position, (803, 232)) > 20:
+            raise RuntimeError(f"未确认星之塔出口到达柯林达平原：{name} {position}")
+        LOG.warning("CatDiary 已从星之塔1楼进入柯林达平原，进场移动 0 步")
+
+    def leave_industrial_ruins(self, source, entry):
+        name, position, _, _ = self.locate(source)
+        if name != "工业都市废墟区域A" or math.dist(position, (871, 438)) > 20:
+            raise RuntimeError(f"工业都市废墟出口起点不符：{name} {position}")
+        frame = self.wait("CatDiaryIndustrialRuinsExit")
+        button = self.reco("CatDiaryIndustrialRuinsExit", frame)
+        if not button or not self.reco("StartUpWorldReady", frame):
+            raise RuntimeError("工业都市废墟出口未就绪")
+        self.click(button)
+        self.wait_area_transition()
+        name, position, _, _ = self.locate(entry)
+        if name != "废道公路99" or math.dist(position, (165, 219)) > 20:
+            raise RuntimeError(f"未确认工业都市废墟出口到达废道公路99：{name} {position}")
+        LOG.warning("CatDiary 已从工业都市废墟区域A进入废道公路99，进场移动 0 步")
+
+    def leave_dimensional_cathedral(self, source, entry):
+        name, position, _, _ = self.locate(source)
+        if name != "次元大圣堂" or math.dist(position, (640, 358)) > 20:
+            raise RuntimeError(f"次元大圣堂南门起点不符：{name} {position}")
+        LOG.warning("CatDiary 跨区 次元大圣堂南门 第1步：%s，down 600ms", position)
+        self.action("CatDiarySwipe", {"CatDiarySwipe": {
+            "begin": [200, 450], "end": [200, 630], "duration": 600, "post_delay": 1600,
+        }})
+        frame = self.wait("CatDiaryCathedralSouthExit")
+        door = self.reco("CatDiaryCathedralSouthExit", frame)
+        if not door or not self.reco("StartUpWorldReady", frame):
+            raise RuntimeError("次元大圣堂南门未就绪")
+        self.click(door)
+        self.wait_area_transition()
+        name, landing, _, _ = self.locate(entry)
+        # 东西两侧共享标题，独立核验西侧教堂门外的落点。
+        if name != "冻时领域" or math.dist(landing, (718, 126)) > 20:
+            raise RuntimeError(f"未确认进入冻时领域西侧：{name} {landing}")
+        LOG.warning("CatDiary 已从次元大圣堂南门进入冻时领域西侧")
 
     def leave_ship_graveyard(self, source, entry):
         # 海湾没有世界地图传送按钮；船墓传送落点前的门直接通往海湾。
@@ -1200,14 +1383,16 @@ class CatDiaryRunner(Navigator):
                     submenu_clicked = True
         raise RuntimeError(f"传送确认文字不符：{target}")
 
-    def locate(self, expected, previous=None, movement=None):
+    def locate(self, expected, previous=None, movement=None, searching=False):
         from minimap_navigation import NavigationInterrupted
         aliases = expected.get('map_names', [expected['teleport'], expected['location']])
         for _ in range(5):
             session = self.localize(tuple(aliases), expected.get('road_map'), movement,
                                     exact='map_names' in expected)
             try:
-                targets = session.cat_targets() if self.tracking_cat else []
+                targets = []
+                if self.tracking_cat:
+                    targets = session.cat_targets(searching=True) if searching else session.cat_targets()
                 return session.map_name, session.position, targets, session.road
             except NavigationInterrupted:
                 self.reset_navigation()
@@ -1324,7 +1509,7 @@ class CatDiaryRunner(Navigator):
                 self.action("CatDiaryDialogue")
                 dialogues += 1
                 continue
-            button = self.reco("CatDiaryInteract", frame) if self.reco("StartUpWorldReady", frame) else None
+            button = self.cat_button(frame) if self.reco("StartUpWorldReady", frame) else None
             if button:
                 button = self.refresh_cat_button(button)
             if button:
@@ -1434,6 +1619,7 @@ class CatDiaryRunner(Navigator):
         last_step = None
         last_road = None
         missing = stalled = 0
+        close_misses = 0
         map_key = compact(entry.get("road_map", entry["location"]))
         search_points = list(self.search_points.get(map_key, [])) if map_key in self.maps else []
         for step_index in range(self.max_steps):
@@ -1441,7 +1627,8 @@ class CatDiaryRunner(Navigator):
             if self.interact():
                 return
             try:
-                name, position, targets, road = self.locate(entry, previous, last_step[0] if last_step else None)
+                name, position, targets, road = self.locate(
+                    entry, previous, last_step[0] if last_step else None, bool(search_points))
             except DiaryOpened:
                 return
             if previous is not None and last_step:
@@ -1495,7 +1682,14 @@ class CatDiaryRunner(Navigator):
                     search_points.pop(0)
                     previous, last_step = position, None
                     continue
-                raise RuntimeError("已接近日记图例但未发现交互按钮")
+                # 停步期间猫可能刚好折返。再读新位置，不能沿旧目标盲补一步，
+                # 也不能把到达羽毛坐标当成交互成功。
+                close_misses += 1
+                if close_misses >= 3:
+                    raise RuntimeError("已接近日记图例但未发现交互按钮")
+                previous, last_step = position, None
+                continue
+            close_misses = 0
             direction, duration = next_step
             dx, dy = DIRECTIONS[direction]
             # 蛇首的纵向换道要求短促划动；实机 600ms 不进入，150ms 才到达
@@ -1503,10 +1697,7 @@ class CatDiaryRunner(Navigator):
             if dy:
                 duration = entry.get("vertical_swipe_ms", duration)
             LOG.warning("CatDiary 追踪 %s 第%s步：%s -> %s，%s %sms", name, step_index + 1, position, target, direction, duration)
-            self.action("CatDiarySwipe", {"CatDiarySwipe": {
-                "begin": [200, 450], "end": [200 + dx * 180, 450 + dy * 180], "duration": duration,
-                "post_delay": 1500 if dy else 200,
-            }})
+            walk_road(self, road, target, direction, duration, moving=not searching)
             previous, last_step, last_road = position, next_step, road
         raise RuntimeError("单个地点超过寻猫步数上限")
 
